@@ -1,0 +1,101 @@
+from collections import Counter
+from pathlib import Path
+import re
+import sys
+
+LOG_PATTERN = re.compile(
+    r"^(?P<date>\d{4}-\d{2}-\d{2}) "
+    r"(?P<time>\d{2}:\d{2}:\d{2}) "
+    r"(?P<level>INFO|WARN|ERROR) "
+    r"user=(?P<user>[\w.-]+|-) "
+    r"ip=(?P<ip>(?:\d{1,3}\.){3}\d{1,3}) "
+    r"method=(?P<method>GET|POST|PUT|DELETE) "
+    r"path=(?P<path>\S+) "
+    r"status=(?P<status>\d{3}) "
+    r"duration=(?P<duration>\d+)ms$"
+)
+
+# Власна модифікація: path, що містить числовий ID
+ID_PATH_PATTERN = re.compile(r"/api/[A-Za-z_-]+/\d+")
+
+
+def parse_line(line: str) -> dict | None:
+    match = LOG_PATTERN.fullmatch(line.strip())
+    if not match:
+        return None
+    item = match.groupdict()
+    item["status"] = int(item["status"])
+    item["duration"] = int(item["duration"])
+    return item
+
+
+def main() -> None:
+    # За замовчуванням data/app.log; інший файл можна передати аргументом:
+    #   python analyze_logs.py data/app_original.log
+    log_path = Path(sys.argv[1] if len(sys.argv) > 1 else "data/app.log")
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+
+    records = []
+    invalid_lines = []
+    for number, line in enumerate(lines, start=1):
+        record = parse_line(line)
+        if record is None:
+            invalid_lines.append((number, line))
+        else:
+            records.append(record)
+
+    levels = Counter(item["level"] for item in records)
+    methods = Counter(item["method"] for item in records)
+    users = Counter(item["user"] for item in records if item["user"] != "-")
+    errors = [item for item in records if item["level"] == "ERROR"]
+    slow = [item for item in records if item["duration"] >= 300]
+
+    # --- Власна модифікація ---
+    statuses = Counter(item["status"] for item in records)
+    failed = [item for item in records if item["status"] >= 400]
+    id_paths = sorted({
+        item["path"] for item in records
+        if ID_PATH_PATTERN.fullmatch(item["path"])
+    })
+
+    print(f"Parsed records: {len(records)}")
+    print(f"Invalid lines: {len(invalid_lines)}")
+    print(f"Levels: {dict(levels)}")
+    print(f"Methods: {dict(methods)}")
+    print(f"Users: {dict(users)}")
+
+    print("\nERROR records:")
+    for item in errors:
+        print(
+            f"  {item['time']} user={item['user']} "
+            f"status={item['status']} path={item['path']}"
+        )
+
+    print("\nSlow requests (>= 300 ms):")
+    for item in slow:
+        print(
+            f"  {item['duration']} ms | {item['method']} "
+            f"{item['path']} | user={item['user']}"
+        )
+
+    print(f"\nStatus codes: {dict(sorted(statuses.items()))}")
+
+    print("\nRecords with status >= 400:")
+    for item in failed:
+        print(
+            f"  {item['time']} {item['method']} {item['path']} "
+            f"-> {item['status']} (user={item['user']})"
+        )
+
+    print("\nUnique paths with numeric ID:")
+    for path in id_paths:
+        print(f"  {path}")
+
+    if invalid_lines:
+        print("\nInvalid lines:")
+        for number, line in invalid_lines:
+            print(f"  line {number}: {line}")
+
+
+if __name__ == "__main__":
+    main()
